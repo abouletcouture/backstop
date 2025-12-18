@@ -40,6 +40,7 @@ for arg in "$@"; do
 done
 
 BACKSTOP_CONFIG="backstop.dynamic.json"
+TMP_REPORT_ROOT="backstop_data/html_report_sites"
 
 echo "=== Visual Regression Run: ${RUN_ID} ==="
 echo "S3 baseline: ${S3_REF}"
@@ -55,38 +56,106 @@ if [ -n "${PAIRS}" ]; then
 fi
 echo
 
-# -------- Build dynamic Backstop config --------
-echo "0) Build Backstop config (${BACKSTOP_CONFIG})"
-VR_REFERENCE_URL="${REFERENCE_URL}" VR_SITES="${SITES_MAP}" VR_PAIRS="${PAIRS}" node scripts/build_backstop_config.js
-echo
-
-# -------- Optional: update baseline from referenceUrl --------
-if [ "$UPDATE_REFERENCE" = true ]; then
-  echo "⚠️  --update-reference enabled"
-  echo "1) Regenerating baseline locally from referenceUrl (backstop reference)..."
-  npx backstop reference --configPath="${BACKSTOP_CONFIG}"
-
-  echo
-  echo "2) Uploading updated baseline to S3 (reference/)..."
-  aws s3 sync "${LOCAL_REF}/" "${S3_REF}/" --delete
-  echo
-else
-  echo "1) Using existing baseline from S3"
+## -------- Multi-site orchestration --------
+MULTI=false
+if [[ -n "${PAIRS}" && "${PAIRS}" == *,* ]]; then
+  MULTI=true
+elif [[ -n "${SITES_MAP}" && "${SITES_MAP}" == *,* ]]; then
+  MULTI=true
 fi
 
-# -------- Pull baseline (always, to ensure local matches S3) --------
-echo "3) Pull baselines from S3 -> ${LOCAL_REF}"
-rm -rf "${LOCAL_REF}"
-mkdir -p "${LOCAL_REF}"
-aws s3 sync "${S3_REF}/" "${LOCAL_REF}/"
+OVERALL_EXIT=0
 
-# -------- Run test --------
-echo
-echo "4) Run backstop test"
-set +e
-npx backstop test --configPath="${BACKSTOP_CONFIG}"
-TEST_EXIT=$?
-set -e
+if [ "${MULTI}" = true ]; then
+  echo "0) Multi-site mode enabled"
+  rm -rf "${TMP_REPORT_ROOT}"
+  mkdir -p "${TMP_REPORT_ROOT}"
+
+  if [ "$UPDATE_REFERENCE" = false ]; then
+    echo "1) Using existing baseline from S3"
+    echo "2) Pull baselines from S3 -> ${LOCAL_REF}"
+    rm -rf "${LOCAL_REF}"
+    mkdir -p "${LOCAL_REF}"
+    aws s3 sync "${S3_REF}/" "${LOCAL_REF}/"
+  else
+    echo "1) --update-reference enabled (per-site)"
+  fi
+
+  IFS=',' read -r -a ITEMS <<< "${PAIRS:-${SITES_MAP}}"
+  for ITEM in "${ITEMS[@]}"; do
+    SITE_KEY="${ITEM%%=*}"
+    echo
+    echo "── Site: ${SITE_KEY} ─────────────────────────────────────────────"
+
+    if [ -n "${PAIRS}" ]; then
+      # ITEM is "siteKey=referenceUrl"
+      SINGLE_PAIRS="${ITEM}"
+      echo "Build config for pair: ${SINGLE_PAIRS}"
+      VR_PAIRS="${SINGLE_PAIRS}" VR_REFERENCE_URL="" VR_SITES="" node scripts/build_backstop_config.js
+    else
+      # ITEM is either "siteKey" or "name=host" (legacy)
+      echo "Build config for site: ${ITEM} (reference: ${REFERENCE_URL})"
+      VR_PAIRS="" VR_REFERENCE_URL="${REFERENCE_URL}" VR_SITES="${ITEM}" node scripts/build_backstop_config.js
+    fi
+
+    if [ "$UPDATE_REFERENCE" = true ]; then
+      echo "Capture reference for ${SITE_KEY}"
+      npx backstop reference --configPath="${BACKSTOP_CONFIG}"
+    fi
+
+    echo "Run test for ${SITE_KEY}"
+    set +e
+    npx backstop test --configPath="${BACKSTOP_CONFIG}"
+    TEST_EXIT=$?
+    set -e
+    if [ $TEST_EXIT -ne 0 ]; then
+      OVERALL_EXIT=$TEST_EXIT
+    fi
+
+    # Stash per-site report into grouped folder
+    if [ -d "${LOCAL_REPORT}" ]; then
+      mkdir -p "${TMP_REPORT_ROOT}/${SITE_KEY}"
+      rsync -a "${LOCAL_REPORT}/" "${TMP_REPORT_ROOT}/${SITE_KEY}/"
+    fi
+  done
+
+  # Replace report root with grouped reports
+  rm -rf "${LOCAL_REPORT}"
+  mv "${TMP_REPORT_ROOT}" "${LOCAL_REPORT}"
+else
+  # -------- Single run (original behavior) --------
+  echo "0) Build Backstop config (${BACKSTOP_CONFIG})"
+  VR_REFERENCE_URL="${REFERENCE_URL}" VR_SITES="${SITES_MAP}" VR_PAIRS="${PAIRS}" node scripts/build_backstop_config.js
+  echo
+
+  # -------- Optional: update baseline from referenceUrl --------
+  if [ "$UPDATE_REFERENCE" = true ]; then
+    echo "⚠️  --update-reference enabled"
+    echo "1) Regenerating baseline locally from referenceUrl (backstop reference)..."
+    npx backstop reference --configPath="${BACKSTOP_CONFIG}"
+
+    echo
+    echo "2) Uploading updated baseline to S3 (reference/)..."
+    aws s3 sync "${LOCAL_REF}/" "${S3_REF}/" --delete
+    echo
+  else
+    echo "1) Using existing baseline from S3"
+  fi
+
+  # -------- Pull baseline (always, to ensure local matches S3) --------
+  echo "3) Pull baselines from S3 -> ${LOCAL_REF}"
+  rm -rf "${LOCAL_REF}"
+  mkdir -p "${LOCAL_REF}"
+  aws s3 sync "${S3_REF}/" "${LOCAL_REF}/"
+
+  # -------- Run test --------
+  echo
+  echo "4) Run backstop test"
+  set +e
+  npx backstop test --configPath="${BACKSTOP_CONFIG}"
+  OVERALL_EXIT=$?
+  set -e
+fi
 
 # -------- Upload artifacts (always) --------
 echo
@@ -123,10 +192,25 @@ echo "Report (HTTP): ${REPORT_HTTP}"
 echo "Report (S3):   s3://${BUCKET}/${REPORT_PATH}"
 
 echo
-if [ $TEST_EXIT -ne 0 ]; then
-  echo "Result: ❌ FAILED (diffs found). Exit code: ${TEST_EXIT}"
+if [ "${MULTI}" = true ]; then
+  # List per-site report links:
+  if [[ -n "${PAIRS}" ]]; then
+    IFS=',' read -r -a ITEMS <<< "${PAIRS}"
+  else
+    IFS=',' read -r -a ITEMS <<< "${SITES_MAP}"
+  fi
+  for ITEM in "${ITEMS[@]}"; do
+    SITE_KEY="${ITEM%%=*}"
+    SITE_REPORT_PATH="${PREFIX}/runs/${RUN_ID}/html_report/${SITE_KEY}/index.html"
+    SITE_REPORT_HTTP="https://${BUCKET}.s3.${REGION}.amazonaws.com/${SITE_REPORT_PATH}"
+    echo " - ${SITE_KEY}: ${SITE_REPORT_HTTP}"
+  done
+fi
+
+if [ $OVERALL_EXIT -ne 0 ]; then
+  echo "Result: ❌ FAILED (diffs found). Exit code: ${OVERALL_EXIT}"
 else
   echo "Result: ✅ PASSED."
 fi
 
-exit $TEST_EXIT
+exit $OVERALL_EXIT
