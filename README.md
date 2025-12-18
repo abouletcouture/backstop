@@ -1,21 +1,19 @@
-## Visual regression POC (BackstopJS)
+cat <<EOF > README.md
 
-### Install
+# BackstopJS – Visual Regression POC
 
-npm install
+Prototype de régression visuelle (prod vs staging) avec :
 
-### Set scenarios
+- BackstopJS
+- Puppeteer
+- Baselines stockées sur S3
+- Script bash 1-commande pour exécuter un run complet
 
-Edit scenarios.json (staging = url, prod = referenceUrl)
+## Commandes
 
-### Run baseline (prod)
+- \`npm install\`
+- \`npm run vr:run\`
+- \`npm run vr:run -- --update-reference\`
 
-npm run reference
-
-### Compare staging vs prod
-
-npm run test
-
-### If accepted, update baseline
-
-npm run approve
+Les rapports sont uploadés sur S3 et accessibles via URL publique.
+EOF
