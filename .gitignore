@@ -3,4 +3,5 @@ node_modules/
 backstop_data/
 .env
 .DS_Store
+backstop.dynamic.json
 EOF

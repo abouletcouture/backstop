@@ -16,20 +16,55 @@ LOCAL_REPORT="backstop_data/html_report"
 
 # -------- Flags --------
 UPDATE_REFERENCE=false
-if [[ "${1:-}" == "--update-reference" ]]; then
-  UPDATE_REFERENCE=true
-fi
+# CLI parsing
+REFERENCE_URL=""
+SITES_MAP=""
+PAIRS=""
+for arg in "$@"; do
+  case "$arg" in
+    --update-reference)
+      UPDATE_REFERENCE=true
+      ;;
+    --reference-url=*|--referenceUrl=*)
+      REFERENCE_URL="${arg#*=}"
+      ;;
+    --sites=*)
+      SITES_MAP="${arg#*=}"
+      ;;
+    --pairs=*)
+      PAIRS="${arg#*=}"
+      ;;
+    *)
+      ;;
+  esac
+done
+
+BACKSTOP_CONFIG="backstop.dynamic.json"
 
 echo "=== Visual Regression Run: ${RUN_ID} ==="
 echo "S3 baseline: ${S3_REF}"
 echo "S3 run:      ${S3_RUN}"
+if [ -n "${REFERENCE_URL}" ]; then
+  echo "Reference URL: ${REFERENCE_URL}"
+fi
+if [ -n "${SITES_MAP}" ]; then
+  echo "Sites: ${SITES_MAP}"
+fi
+if [ -n "${PAIRS}" ]; then
+  echo "Pairs: ${PAIRS}"
+fi
+echo
+
+# -------- Build dynamic Backstop config --------
+echo "0) Build Backstop config (${BACKSTOP_CONFIG})"
+VR_REFERENCE_URL="${REFERENCE_URL}" VR_SITES="${SITES_MAP}" VR_PAIRS="${PAIRS}" node scripts/build_backstop_config.js
 echo
 
 # -------- Optional: update baseline from referenceUrl --------
 if [ "$UPDATE_REFERENCE" = true ]; then
   echo "⚠️  --update-reference enabled"
   echo "1) Regenerating baseline locally from referenceUrl (backstop reference)..."
-  npx backstop reference
+  npx backstop reference --configPath="${BACKSTOP_CONFIG}"
 
   echo
   echo "2) Uploading updated baseline to S3 (reference/)..."
@@ -49,7 +84,7 @@ aws s3 sync "${S3_REF}/" "${LOCAL_REF}/"
 echo
 echo "4) Run backstop test"
 set +e
-npx backstop test
+npx backstop test --configPath="${BACKSTOP_CONFIG}"
 TEST_EXIT=$?
 set -e
 
