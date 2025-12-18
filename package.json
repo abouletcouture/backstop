@@ -1,0 +1,17 @@
+{
+    "name": "visual-regression-poc",
+    "private": true,
+    "scripts": {
+        "reference": "backstop reference",
+        "test": "backstop test",
+        "approve": "backstop approve",
+        "s3:pull": "aws s3 sync s3://powergo-motor-media/public/temp/backstop/reference/ backstop_data/bitmaps_reference/",
+        "s3:push:reference": "aws s3 sync backstop_data/bitmaps_reference/ s3://powergo-motor-media/public/temp/backstop/reference/ --delete",
+        "s3:push:run": "node -e \"const {execSync}=require('child_process'); const runId=new Date().toISOString().replace(/[:.]/g,'-'); execSync(`aws s3 sync backstop_data/html_report/ s3://powergo-motor-media/public/temp/backstop/runs/${runId}/html_report/`,{stdio:'inherit'}); execSync(`aws s3 sync backstop_data/bitmaps_test/ s3://powergo-motor-media/public/temp/backstop/runs/${runId}/bitmaps_test/`,{stdio:'inherit'});\"",
+        "vr:test": "npm run s3:pull && backstop test",
+        "vr:run": "scripts/vr_run.sh"
+    },
+    "devDependencies": {
+        "backstopjs": "^6.0.0"
+    }
+}
